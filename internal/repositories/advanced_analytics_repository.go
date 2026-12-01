@@ -30,8 +30,7 @@ func NewAdvancedAnalyticsRepository(db *MongoDB) AdvancedAnalyticsRepository {
 	}
 }
 
-// GetCohortData groups users by signup month and tracks how many placed an order
-// in each subsequent month (up to `months` months of retention).
+// GetCohortData counts user signups by month.
 func (r *advancedAnalyticsRepository) GetCohortData(ctx context.Context, months int) ([]map[string]interface{}, error) {
 	cutoff := time.Now().AddDate(0, -months, 0)
 	pipeline := mongo.Pipeline{
@@ -41,23 +40,32 @@ func (r *advancedAnalyticsRepository) GetCohortData(ctx context.Context, months 
 				"year":  bson.M{"$year": "$created_at"},
 				"month": bson.M{"$month": "$created_at"},
 			},
-			"users": bson.M{"$push": "$_id"},
 			"count": bson.M{"$sum": 1},
 		}}},
 		{{Key: "$sort", Value: bson.M{"_id.year": 1, "_id.month": 1}}},
 	}
-	cohorts, err := runPipelineOnColl(ctx, r.users, pipeline)
+	cursor, err := r.users.Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, err
 	}
+	defer cursor.Close(ctx)
+	var cohorts []struct {
+		ID struct {
+			Year  int `bson:"year"`
+			Month int `bson:"month"`
+		} `bson:"_id"`
+		Count int `bson:"count"`
+	}
+	if err := cursor.All(ctx, &cohorts); err != nil {
+		return nil, err
+	}
 
-	// For each cohort, count how many users placed an order in months 0..months after signup
 	result := make([]map[string]interface{}, 0, len(cohorts))
 	for _, cohort := range cohorts {
 		row := map[string]interface{}{
-			"cohort_year":  cohort["_id"].(bson.M)["year"],
-			"cohort_month": cohort["_id"].(bson.M)["month"],
-			"cohort_size":  cohort["count"],
+			"cohort_year":  cohort.ID.Year,
+			"cohort_month": cohort.ID.Month,
+			"cohort_size":  cohort.Count,
 			"retention":    []int{},
 		}
 		result = append(result, row)
